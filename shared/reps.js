@@ -299,10 +299,12 @@ function lesson(def) {
       return;
     }
     api.cur = { screen: s, input: inp, phase: it.phase, stage, index: k, attempt };
+    const shownAt = performance.now();
     go.onclick = () => {
       const res = inp.check(), ok = !!res.correct, retry = !ok && it.phase !== 'problems';
       if (attempt === 0) first[k] = { concept: s.concept, correct: ok };
-      post('questionAnswered', { lessonId: def.id, concept: s.concept, correct: ok, phase: it.phase, attempt, index: k });
+      const timing = it.phase === 'review' && attempt === 0 ? { durationMS: Math.round(performance.now() - shownAt) } : {};
+      post('questionAnswered', { lessonId: def.id, concept: s.concept, correct: ok, phase: it.phase, attempt, index: k, ...timing });
       reveal(res, retry);
       if (retry) attempt++;
       else { done[k] = { v: it.v0 + attempt, value: s.input.type === 'custom' ? !ok : JSON.parse(JSON.stringify(inp.value())) }; attempt = 0; }
