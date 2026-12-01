@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<link rel="stylesheet" href="shared/reps.css">
+<script src="shared/reps.js"></script>
+</head>
+<body>
+<script>
+const { C, add, sub, pick, mat, apply, mul, proj, rad, T: tr } = Reps;
+const vec = p => `<span style="white-space:nowrap">${Reps.vec(p)}</span>`;   // a vector never breaks across lines
+const XYZ = 'xyz';
+const sc = (p, k) => p.map(x => x * k + 0);
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+const V = (p, pre = '') => `<span style="white-space:nowrap">${pre}${Reps.vec(p)}</span>`;   // the same, with its name attached
+const Tn = (a, b, inv) => `T<sub>${a},${b}</sub>${inv ? '⁻¹' : ''}`;
+const ord = i => ['first', 'second', 'third'][i];
+const cap = s => s[0].toUpperCase() + s.slice(1);
+const long = n => n === 'cam' ? 'camera' : n;   // frame names in prose; subscripts keep the short form
+
+// ---- poses: { R: 3×3, t: [x, y, z] } ----
+// rotation by deg about a coordinate axis, right-hand rule; exact integers for multiples of 90
+const R3 = (ax, deg) => {
+  const c = Math.cos(rad(deg)), s = Math.sin(rad(deg)), [a, b] = { x: [1, 2], y: [2, 0], z: [0, 1] }[ax];
+  const M = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  M[a][a] = c; M[a][b] = -s; M[b][a] = s; M[b][b] = c;
+  return deg % 90 ? M : M.map(r => r.map(x => Math.round(x) + 0));
+};
+const at = (F, p) => add(apply(F.R, p), F.t);                           // R·p + t
+const comp = (A, B) => ({ R: mul(A.R, B.R), t: at(A, B.t) });            // A·B
+const inv = F => ({ R: tr(F.R), t: sc(apply(tr(F.R), F.t), -1) });       // (Rᵀ, −Rᵀt)
+const col = (R, j) => R.map(r => r[j]);
+const dir = a => { const j = a.findIndex(x => x); return (a[j] < 0 ? '−' : '+') + XYZ[j]; };   // an axis direction in words
+const hl = (M, i, j) => M.map((r, a) => r.map((x, b) => (i == null || a === i) && (j == null || b === j) ? `<span class="ca">${x}</span>` : x));
+
+// Names the mistake behind a wrong number. cands = [[value, message], ...], likeliest first.
+// When two different slips give the same number, both are named.
+const is = (x, y) => Math.abs(x - y) < 0.011;
+const diag = (x, cands, other) => {
+  const m = [];
+  for (const [val, msg] of cands) if (is(x, val) && !m.includes(msg)) m.push(msg);
+  return m.length ? m.slice(0, 2).join('<br><br>Or, if that is not what you did: ') : other;
+};
+
+// ---- undoing a pose on a point: Rᵀ·(p − t), one coordinate, as two steps ----
+// o = { R, t, p, i, a, b, pt, origin, shownT }. a: the outer frame, b: the frame whose pose (R, t) is undone,
+// pt: what the point is called. origin: the point is the outer frame's own origin (the inverse's translation).
+// shownT: the screen shows Rᵀ, so the tooth's axis is "row i of Rᵀ"; otherwise it is "column i of R".
+const parts = o => {
+  const c = col(o.R, o.i), j = c.findIndex(x => x), d = sub(o.p, o.t);
+  return { c, j, s: c[j], d, ans: apply(tr(o.R), d), ref: o.shownT ? `row ${o.i + 1} of Rᵀ` : `column ${o.i + 1} of R` };
+};
+// step 1: the entry of the offset p − t that the axis picks
+const offWhy = o => {
+  const { c, j, s, d, ans, ref } = parts(o), { t, p, i, a, b, pt } = o, y = XYZ[j];
+  return n => diag(n, [
+    [t[j] - p[j], o.origin ? `The minus is missing. The offset runs from the ${b}'s origin to the ${a}'s origin: (0, 0, 0) − t, so each entry of t flips its sign.`
+      : `You subtracted the wrong way round. The offset runs from the ${b}'s origin to the ${pt}: p − t, not t − p.`],
+    ...(s < 0 ? [[ans[i], `That already carries the −1 from ${ref}, so it is the final answer. This step is the offset's ${y}-entry as it stands.`]] : []),
+    o.origin ? [0, `That is the ${a} origin's own entry. Subtract t from it: the offset is (0, 0, 0) − t.`]
+      : [p[j], `That is the ${pt}'s own ${y}-entry, still measured from the ${a}'s origin. Subtract the ${y}-entry of t from it.`],
+    ...[0, 1, 2].filter(k => k !== j).map(k => [d[k], `That is the offset's ${XYZ[k]}-entry. ${cap(ref)} is ${vec(c)}: its ±1 sits in the ${y} place, so this step needs the ${y}-entry of the offset.`]),
+  ], `${cap(ref)} is ${vec(c)}: its ±1 sits in the ${y} place. So this step is the ${y}-entry of the offset: ${o.origin ? 0 : p[j]} − ${t[j]}.`);
+};
+// step 2: the coordinate in the inner frame
+const turnWhy = (o, single) => {
+  const { c, j, s, d, ans, ref } = parts(o), { R, t, p, i, a, b, pt } = o, x = XYZ[i];
+  const usedR = o.shownT ? `You turned with R where it needs Rᵀ. R takes ${b} coordinates into ${a} directions; undoing goes the other way. Use ${ref}, ${vec(c)}.`
+    : `You turned with R where it needs Rᵀ: you read row ${i + 1} of R across. The rows of Rᵀ are the columns of R, so read ${ref} downwards: ${vec(c)}.`;
+  return n => diag(n, [
+    [d[i], `That is the offset's own ${x}-entry, not turned. It is measured along the ${a}'s axes. ` + (o.origin ? `This is the −t mistake: −t is the way back to the ${a}, but along the ${a}'s axes. The ${b} frame measures along its own: turn it with Rᵀ.` : `The ${b} frame measures along its own axes: turn the offset with Rᵀ.`)],
+    ...(o.origin ? [[-ans[i], `The minus went missing: that is Rᵀ·t, the ${b}'s origin turned back. The offset is (0, 0, 0) − t, so the answer is −Rᵀ·t.`]] : []),
+    [apply(R, d)[i], usedR],
+    ...(o.origin ? [[t[i], `That is t itself: where the ${a} sees the ${b}. The question runs the other way.`]] : [
+      [-ans[i], `Right size, wrong sign. Check the sign of the ±1 in ${ref}, and that the offset is p − t, not t − p.`],
+      [apply(tr(R), p)[i] - t[i], `You turned p but subtracted t unturned. Subtract first, while both are ${a} coordinates, then turn the difference: Rᵀ·(p − t).`],
+      [p[i], `That is the ${pt} in ${a} coordinates, the reading you started from. The question is about the ${b} frame.`],
+    ]),
+    ...[0, 1, 2].filter(k => k !== i).map(k => [ans[k], `That is the ${XYZ[k]}-coordinate in the ${b} frame. This one asks for ${x}.`]),
+  ], single ? `${cap(ref)} is ${vec(c)}. Multiply it entry by entry with the offset ${vec(d)} and add the three products. Only one of them is not zero.`
+    : `Step 1 gave the offset's ${XYZ[j]}-entry. ${cap(ref)} is ${vec(c)}: its entry in the ${XYZ[j]} place is ${s}, so the answer is step 1 times ${s}.`);
+};
+const undoSteps = (o, lab) => [
+  { label: lab[0], answer: parts(o).d[parts(o).j], unit: 'mm', why: offWhy(o) },
+  { label: lab[1], answer: parts(o).ans[o.i], unit: 'mm', why: turnWhy(o) },
+];
+
+// ---- 3D drawing on the 2D stage ----
+// Returns a getter for the current projector, which keeps pts centred and in view. Dragging orbits unless o.orbit is false.
+const scene = (st, pts, o = {}) => {
+  let yaw = o.yaw ?? 38, pitch = o.pitch ?? 22, last = null;
+  const [x0, x1, y0, y1] = st.view, W = x1 - x0, H = y1 - y0, pad = o.pad ?? 0.76;
+  const ext = (P, i) => { const a = P.map(p => p[i]), lo = Math.min(...a), hi = Math.max(...a); return [(lo + hi) / 2, hi - lo]; };
+  const c = [0, 1, 2].map(i => ext(pts, i)[0]), sMin = Math.min(W, H) / 2 * pad / Math.max(...pts.map(p => Math.hypot(...sub(p, c))));
+  if (o.orbit !== false) st.drag((w, ph) => {
+    if (ph !== 'down' && last) { yaw -= (w[0] - last[0]) * 30; pitch = clamp(pitch + (w[1] - last[1]) * 30, -85, 85); }
+    last = ph === 'up' ? null : w;
+  });
+  const get = () => {
+    const pr = proj(yaw, pitch), q = pts.map(p => pr(sub(p, c))), u = ext(q, 0), w = ext(q, 1);
+    const s = get.s = clamp(Math.min(W / u[1], H / w[1]) * pad, sMin, sMin * 1.8);
+    return p => sub(sc(pr(sub(p, c)), s), [u[0] * s, w[0] * s]);
+  };
+  get(); return get;
+};
+// a label that stays readable on top of lines; off is in pixels
+const tag = (st, p, text, color = C.fg, off = [12, -12], align) => {
+  const g = st.g, [x, y] = st.px(p);
+  g.font = '600 14px -apple-system, system-ui, sans-serif'; g.textAlign = align || (off[0] < 0 ? 'right' : off[0] > 0 ? 'left' : 'center'); g.textBaseline = 'middle';
+  g.lineWidth = 4; g.strokeStyle = '#191c23'; g.strokeText(text, x + off[0], y + off[1]); g.fillStyle = color; g.fillText(text, x + off[0], y + off[1]);
+};
+const tips = (F, len = 1.5) => [0, 1, 2].map(j => add(F.t, sc(col(F.R, j), len)));   // arrow heads of a frame, to keep them in view
+const frame3 = (st, P, F, name, len = 1.5) => {
+  const g = st.g, o = st.px(P(F.t));
+  tips(F, len).forEach((p, j) => st.arrow(P(F.t), P(p), [C.x, C.y, C.z][j], 2.5));
+  st.dot(P(F.t), C.fg, null, 4);
+  // the name goes on the side away from the three arrows
+  const m = [0, 1, 2].map(j => sub(st.px(P(add(F.t, col(F.R, j)))), o)).reduce(add), L = Math.hypot(...m) || 1;
+  g.font = '600 14px -apple-system, system-ui, sans-serif';
+  tag(st, P(F.t), name, C.fg, [0, 0].map((_, i) => -m[i] / L * (i ? 17 : 12 + g.measureText(name).width / 2)), 'center');
+};
+// dashed walk from the origin of F: p[0] along its x, then p[1] along its y, then p[2] along its z. k in 0..1 draws part of it.
+const legs3 = (st, P, F, p, k = 1) => {
+  let a = F.t;
+  [C.x, C.y, C.z].forEach((c, j) => { const f = clamp(k * 3 - j, 0, 1), b = add(a, sc(col(F.R, j), p[j] * f)); if (f && p[j]) st.line(P(a), P(b), c, 2, [5, 4]); a = b; });
+};
+const block = (st, P, F, h = 0.75) => {
+  const v = i => P(at(F, [i & 1 ? h : -h, i & 2 ? h : -h, i & 4 ? h : -h]));
+  for (let i = 0; i < 8; i++) for (const b of [1, 2, 4]) if (!(i & b)) st.line(v(i), v(i | b), C.ghost, 1);
+};
+const camBody = (st, P, F) => {
+  const q = [[-.6, -.4], [.6, -.4], [.6, .4], [-.6, .4]].map(([x, y]) => P(at(F, [x, y, 1])));
+  q.forEach((p, i) => { st.line(P(F.t), p, C.dim, 1); st.line(p, q[(i + 1) % 4], C.dim, 1); });
+};
+// The drawing world: the camera sits at the top looking down its own z-axis, the tooth below it.
+const D = R3('x', 180), CAMF = { R: D, t: [0, 0, 0] };
+const inWorld = (R, t, p) => ({ tooth: { R: mul(D, R), t: apply(D, t) }, tip: p && apply(D, p) });
+// camera, tooth and (if there is one) bur tip, with the two sight lines. Returns the projector getter.
+const setup = (st, w, o) => scene(st, [[0, 0, 0], w.tooth.t, ...(w.tip ? [w.tip, add(w.tip, [0.5, -0.3, 1.6])] : []), ...tips(CAMF), ...tips(w.tooth)], o);
+const drawBase = (st, P, w, cam = CAMF) => {
+  st.line(P(cam.t), P(w.tooth.t), C.dim, 1, [2, 5]); if (w.tip) st.line(P(cam.t), P(w.tip), C.dim, 1, [2, 5]);
+  block(st, P, w.tooth); if (w.tip) st.line(P(w.tip), P(add(w.tip, [0.9, -0.5, 2.8])), 'rgba(232,234,237,.2)', 9);
+  frame3(st, P, w.tooth, 'tooth'); camBody(st, P, cam); frame3(st, P, cam, 'camera');
+};
+const drawTip = (st, P, w) => { st.dot(P(w.tip), C.acc); tag(st, P(w.tip), 'tip', C.acc); };
+
+// ---- learn ----
+
+// 1. Intuition: with the tooth's axes parallel to the camera's, changing frames is one subtraction.
+const SUBTRACT = [
+  { t: [2, 1, 6], p: [5, 3, 4] },
+  { t: [1, 3, 7], p: [3, 2, 4] },
+  { t: [3, 2, 5], p: [1, 4, 3] },
+];
+const subtract = v => {
+  const k = pick(v, SUBTRACT), d = sub(k.p, k.t), w = inWorld(R3('z', 0), k.t, k.p);
+  const opts = [
+    { html: V(d), correct: true },
+    { html: V(add(k.p, k.t)), why: 'You added the two readings. Adding t is what places a tooth point in the camera frame. Going the other way, from the camera frame into the tooth frame, takes t away.' },
+    { html: V(sub(k.t, k.p)), why: 'That is the walk from the tip back to the tooth\'s origin. The tooth frame measures from its own origin out to the tip: tip minus origin, p − t.' },
+    { html: V(k.p), why: 'That is the tip measured from the camera\'s origin. The tooth frame measures from the tooth\'s origin, which the camera sees at t.' },
+  ];
+  let m = 0;
+  return {
+    concept: 'pose-undo',
+    prompt: `The camera sees the tooth's origin at <b>${V(k.t, 't = ')}</b> mm and the bur tip at <b>${V(k.p, 'p = ')}</b>. For now the tooth is not turned: its axes run parallel to the camera's. <b>Where is the tip in the tooth's own frame?</b>`,
+    view: [-5, 5, -3.2, 3.2],
+    visual: st => {
+      const view = setup(st, w);
+      st.draw = () => {
+        const P = view();
+        drawBase(st, P, w);
+        if (m) { st.arrow(P(w.tooth.t), P(add(w.tooth.t, sc(sub(w.tip, w.tooth.t), m))), C.acc, 3); if (m === 1) legs3(st, P, w.tooth, d); }
+        drawTip(st, P, w);
+        st.readout(m === 1 ? `p − t = <span class="ca">${vec(d)}</span>` : '');
+      };
+    },
+    input: { type: 'choice', cols: 2, options: opts.map((_, n) => opts[(n + v) % 4]) },
+    explain: `Start at the tooth's origin and walk to the tip: <b>p − t</b> = ${vec(k.p)} − ${vec(k.t)} = ${vec(d)}. With the axes parallel, that is the whole change of frame. The subtraction is always the first step of undoing a pose. When the tooth is turned there is a second step, next.`,
+    after: st => st.animate(1200, t => { m = t; }),
+  };
+};
+
+// 2. The second step of the undo, on its own: the offset is given, the learner turns it back with one row of Rᵀ.
+const TURN = [
+  { ax: 'z', deg: 90, t: [1, 2, 5], p: [2, 5, 3], i: 0 },
+  { ax: 'x', deg: 90, t: [2, 1, 7], p: [3, 6, 5], i: 1 },
+  { ax: 'y', deg: -90, t: [2, 1, 6], p: [5, 3, 4], i: 2 },
+];
+const turnBack = v => {
+  const k = pick(v, TURN), R = R3(k.ax, k.deg), o = { ...k, R, a: 'camera', b: 'tooth', pt: 'tip', shownT: true }, { d, ans, c } = parts(o), w = inWorld(R, k.t, k.p), i = k.i, x = XYZ[i];
+  let m = 0;
+  return {
+    concept: 'pose-undo',
+    prompt: `Now the tooth is turned: ${Tn('cam', 'tooth')} = (R, t). The offset <b>${V(d, 'p − t = ')}</b> (yellow) still runs along the camera's axes. Turn it back:<br><span style="white-space:nowrap">Rᵀ = ${mat(hl(tr(R), i))}</span><br><b>Yellow row times the offset: the tip's ${x} in the tooth frame?</b>`,
+    view: [-5, 5, -2.9, 2.9],
+    visual: st => {
+      const view = setup(st, w);
+      st.draw = () => {
+        const P = view();
+        drawBase(st, P, w); st.arrow(P(w.tooth.t), P(w.tip), C.acc, 3);
+        if (m) legs3(st, P, w.tooth, ans, m);
+        drawTip(st, P, w);
+        st.readout(m === 1 ? `Rᵀ·(p − t) = <span class="ca">${vec(ans)}</span> along the tooth's axes` : '');
+      };
+    },
+    input: { type: 'number', answer: ans[i], unit: 'mm', why: turnWhy(o, true) },
+    explain: `The rows of Rᵀ are the tooth's own axes, written in camera coordinates (they are the columns of R). Row ${i + 1}, ${vec(c)}, is the tooth's ${x}-axis, so row times offset measures the offset along that axis: ${ans[i]}. All three rows: ${vec(ans)}. Undoing a pose on a point is <b>subtract t, then turn back: Rᵀ·(p − t)</b>, in that order.`,
+    after: st => st.animate(1300, t => { m = t; }),
+  };
+};
+
+// 3. The inverse as a pose: the undo applied to the camera's own origin gives its translation, −Rᵀt.
+const INVERT = [
+  { ax: 'z', deg: 90, t: [4, 2, 6], i: 1 },
+  { ax: 'x', deg: 90, t: [1, 2, 5], i: 2 },
+  { ax: 'y', deg: 90, t: [2, 1, 6], i: 2 },
+];
+const invertPose = v => {
+  const k = pick(v, INVERT), R = R3(k.ax, k.deg), o = { ...k, R, p: [0, 0, 0], a: 'camera', b: 'tooth', pt: 'camera origin', origin: true, shownT: true }, { j, d, ans } = parts(o), w = inWorld(R, k.t), i = k.i, x = XYZ[i];
+  let m = 0;
+  return {
+    concept: 'pose-inverse',
+    prompt: `${Tn('cam', 'tooth')} = (R, t), <b>${V(k.t, 't = ')}</b>. Stand on the tooth and look back: undo the pose on the camera's own origin. The offset is (0, 0, 0) − t.<br><span style="white-space:nowrap">Rᵀ = ${mat(hl(tr(R), i))}</span><br><b>The camera's ${x} in the tooth frame:</b>`,
+    view: [-5, 5, -2.6, 2.6],
+    visual: st => {
+      const view = setup(st, w);
+      st.draw = () => {
+        const P = view();
+        drawBase(st, P, w);
+        if (m) { legs3(st, P, w.tooth, ans, m); if (m === 1) st.ring(P([0, 0, 0]), C.acc, 10); }
+      };
+    },
+    input: { type: 'steps', steps: undoSteps(o, [`The ${XYZ[j]}-entry of (0, 0, 0) − t`, `Yellow row of Rᵀ times the offset`]) },
+    explain: `The camera's origin sits at −Rᵀ·t = ${vec(ans)} in the tooth frame, not at −t = ${vec(d)}: −t is the way back, but along the camera's axes. So <b>the inverse of (R, t) is (Rᵀ, −Rᵀ·t)</b>, and inverting swaps the names: ${Tn('cam', 'tooth', 1)} = ${Tn('tooth', 'cam')}. It is the undo packed as a pose: Rᵀ·(p − t) = Rᵀ·p + (−Rᵀ·t).`,
+    after: st => st.animate(1300, t => { m = t; }),
+  };
+};
+
+// 4. Drag the camera: both readings change, the tip in the tooth frame does not.
+const WOBBLE = [
+  { ax: 'z', deg: 90, t: [1, 2, 5], p: [2, 5, 3] },
+  { ax: 'x', deg: 180, t: [2, 1, 7], p: [3, 6, 5] },
+  { ax: 'z', deg: -90, t: [1, 2, 7], p: [3, 6, 4] },
+];
+const cancels = v => {
+  const k = pick(v, WOBBLE), R = R3(k.ax, k.deg), ans = apply(tr(R), sub(k.p, k.t));
+  // tooth and bur never move in the drawing world; only the camera does
+  const w = inWorld(R, k.t, k.p), tooth = w.tooth, tip = w.tip, top = add(tip, [0.9, -0.5, 2.8]);
+  const camAt = q => ({ R: mul(D, mul(R3('y', 7 * q[0]), R3('x', 8 * q[1]))), t: [q[0], 0, q[1]] });
+  const opts = [
+    { html: 'It stays the same', correct: true },
+    { html: 'It shifts by as much as the camera moved', why: 'That is what happens to each reading on its own. But the camera\'s move is in both t and p, and in R. Subtracting t and turning back with Rᵀ takes exactly that move out again.' },
+    { html: 'It changes only when the camera tilts', why: 'A tilt does change the readings: R, t and p all turn with the camera. But Rᵀ is built from the same tilted R, so turning back removes the tilt along with everything else the camera did.' },
+  ];
+  let q = [0, 0], off = [0, 0], reveal = false;
+  return {
+    concept: 'pose-camera-cancels',
+    prompt: `Tooth and bur hold still; the elastic mount does not. <b>Drag the camera</b> and watch both readings change. Each time, you undo the tooth's pose on the tip: Rᵀ·(p − t). <b>What happens to that answer?</b>`,
+    view: [-5, 5, -3.3, 3.3],
+    visual: st => {
+      const view = scene(st, [[-2.4, 0, 1.6], [2.4, 0, -1], tooth.t, add(tooth.t, [0, 0, -1.6]), tip, top], { orbit: false, yaw: 38, pitch: 26, pad: 0.84 });
+      st.draw = () => {
+        const P = view(), Cm = camAt(q), Ci = inv(Cm), seen = comp(Ci, tooth), seenTip = at(Ci, tip), rel = apply(tr(seen.R), sub(seenTip, seen.t));
+        drawBase(st, P, w, Cm);
+        if (reveal) { legs3(st, P, tooth, ans); st.arrow(P(tooth.t), P(tip), C.acc, 3); }
+        drawTip(st, P, w);
+        st.readout(`<div style="margin-bottom:10px">camera sees tooth at t = ${vec(seen.t)}<br>camera sees tip&nbsp;&nbsp; at p = ${vec(seenTip)}` + (reveal ? `<br><span class="ca">tip in tooth frame: ${vec(rel)}, always</span>` : '') + '</div>');
+      };
+      st.drag((p, ph) => {
+        const g = sc(p, 1 / view.s);
+        if (ph === 'down') off = sub(q, g); else q = [clamp(g[0] + off[0], -2.4, 2.4), clamp(g[1] + off[1], -1, 1.6)];
+      });
+    },
+    input: { type: 'choice', options: opts.map((_, n) => opts[(n + v) % 3]) },
+    explain: `Keep dragging: both readings change, the yellow line does not. A camera move changes ${Tn('cam', 'tooth')} and ${Tn('cam', 'bur')} in the same way, and undoing one on the other cancels it: <b>${Tn('tooth', 'bur')} = ${Tn('cam', 'tooth', 1)} · ${Tn('cam', 'bur')}</b> has no camera left in it. So your pipeline has no camera-to-bur offset to calibrate; on an elastic mount there is none.`,
+    after: st => { reveal = true; st.redraw(); },
+  };
+};
+
+// 5. The full formula on one video frame, both steps. The column to use is highlighted and named.
+const RELATIVE = [
+  { ax: 'z', deg: 90, t: [1, 2, 7], p: [3, 6, 4], i: 1 },
+  { ax: 'x', deg: 90, t: [2, 1, 6], p: [3, 5, 4], i: 1 },
+  { ax: 'y', deg: 90, t: [1, 2, 5], p: [4, 3, 3], i: 2 },
+];
+const relative = v => {
+  const k = pick(v, RELATIVE), R = R3(k.ax, k.deg), o = { ...k, R, a: 'camera', b: 'tooth', pt: 'tip' }, { c, j, s, d, ans } = parts(o), i = k.i, x = XYZ[i];
+  return {
+    concept: 'pose-relative',
+    prompt: `One video frame, in mm. Registration: ${Tn('cam', 'tooth')} = (R, t), R = ${mat(hl(R, null, i))} <b>${V(k.t, 't = ')}</b>.<br>Tracking: the bur tip at <b>${V(k.p, 'p = ')}</b>.<br>The tooth's ${x}-axis is the yellow column: it points along camera ${dir(c)}. <b>The tip's ${x} in the tooth frame:</b>`,
+    input: { type: 'steps', steps: undoSteps(o, [`The ${XYZ[j]}-entry of p − t`, `Yellow column times (p − t)`]) },
+    explain: `<b>${Tn('tooth', 'bur')} = ${Tn('cam', 'tooth', 1)} · ${Tn('cam', 'bur')}</b>. For the tip that is Rᵀ·(p − t): the offset is ${vec(d)}, and measured along the tooth's ${x}-axis ${vec(c)} it is ${ans[i]}. In full, the tip is at ${vec(ans)} on the tooth. Do this on every frame and the answers trace the bur's path on the tooth, whatever the camera does. (The bur's own rotation gets the same treatment: Rᵀ·R<sub>bur</sub>.)`,
+  };
+};
+
+// ---- problems ----
+
+// Undo a pose on a point, in settings the learn screens did not show.
+const P_UNDO = [
+  { n: ['base', 'tool'], pt: 'landmark', ax: 'y', deg: 90, t: [2, 1, 6], p: [4, 3, 5], i: 0, lead: 'A robot knows where its handpiece is', then: 'A scan puts a tooth landmark at', where: 'in base coordinates' },
+  { n: ['world', 'cam'], pt: 'vertex', ax: 'x', deg: 90, t: [1, 3, 6], p: [2, 5, 3], i: 1, lead: 'Your renderer places its camera in the world', then: 'A vertex of the tooth model is at', where: 'in world coordinates' },
+  { n: ['cam', 'scan'], pt: 'tip', ax: 'z', deg: 90, t: [3, 1, 8], p: [5, 4, 6], i: 0, lead: 'Registration places the scan in the camera frame', then: 'Tracking finds the bur tip at', where: 'in camera coordinates' },
+  { n: ['base', 'tooth'], pt: 'tip', ax: 'x', deg: 180, t: [2, 1, 8], p: [4, 3, 5], i: 2, lead: 'A robot has located the tooth', then: 'Its own bur tip is at', where: 'in base coordinates' },
+  { n: ['cam', 'tooth'], pt: 'mark', ax: 'y', deg: -90, t: [2, 1, 5], p: [6, 4, 3], i: 0, lead: 'Registration places the tooth in the camera frame', then: 'The camera sees a mark on the handpiece at', where: 'in camera coordinates' },
+];
+const pUndo = v => {
+  const k = pick(v, P_UNDO), R = R3(k.ax, k.deg), [a, b] = k.n, A = long(a), B = long(b), o = { ...k, R, a: A, b: B }, { c, j, s, d, ans } = parts(o), i = k.i, x = XYZ[i];
+  return {
+    concept: 'pose-undo',
+    prompt: `${k.lead}: ${Tn(a, b)} = (R, t), in mm, with<br>R = ${mat(R)} <b>${V(k.t, 't = ')}</b><br>${k.then} <b>${V(k.p, 'p = ')}</b> ${k.where}. <b>Find the ${k.pt}'s ${x}-coordinate in the ${B} frame.</b>`,
+    input: { type: 'steps', steps: undoSteps(o, [`Column ${i + 1} of R has one ±1. The entry of p − t in that place:`, `The ${k.pt}'s ${x}-coordinate in the ${B} frame`]) },
+    explain: `${Tn(a, b)} takes ${B} coordinates to ${A} coordinates, so this runs it backwards: Rᵀ·(p − t). The offset is p − t = ${vec(d)}. The ${B}'s ${x}-axis is column ${i + 1} of R, ${vec(c)}, so the offset measured along it is ${s} × ${d[j]} = <b>${ans[i]}</b>. Subtract first, then turn back.`,
+  };
+};
+
+// Which poses change tells you what moved. Only the first scenario is a pure camera move.
+const POSES = [['cam', 'tooth'], ['cam', 'bur'], ['tooth', 'bur']];
+const SCEN = [
+  { text: 'The elastic mount flexes: the camera shifts and tilts. The tooth and the bur hold still.', ch: [1, 1, 0],
+    because: ['the camera moved against the tooth', 'the camera moved against the bur', 'neither the tooth nor the bur moved against the other; only the camera did, and the camera is not in this pose'] },
+  { text: 'The bur cuts 1 mm deeper into the tooth. The camera, for once, holds still over the tooth.', ch: [0, 1, 1],
+    because: ['the camera did not move against the tooth', 'the bur moved against the camera', 'the bur moved against the tooth'] },
+  { text: 'The mount flexes, and in the same moment the bur cuts 1 mm deeper into the tooth.', ch: [1, 1, 1],
+    because: ['the camera moved against the tooth', 'the camera and the bur both moved, and not as one piece', 'the bur moved against the tooth'] },
+  { text: 'For this one frame the camera rides rigidly with the handpiece, while the bur slides 1 mm across the tooth.', ch: [1, 0, 1],
+    because: ['the camera rode along with the bur, so it moved against the tooth', 'the camera and the bur moved together, as one piece', 'the bur moved against the tooth'] },
+];
+const pCancels = v => {
+  const k = pick(v, SCEN), name = m => Tn(...POSES[m]);
+  const say = ch => {
+    const yes = [0, 1, 2].filter(m => ch[m]).map(name), no = [0, 1, 2].filter(m => !ch[m]).map(name);
+    return no.length ? `${yes.join(' and ')} change${yes.length > 1 ? '' : 's'}. ${no.join(' and ')} ${no.length > 1 ? 'do' : 'does'} not.` : 'All three change.';
+  };
+  const opts = SCEN.map(s => {
+    const m = [0, 1, 2].find(n => s.ch[n] !== k.ch[n]);
+    return m == null ? { html: `<span>${say(s.ch)}</span>`, correct: true }
+      : { html: `<span>${say(s.ch)}</span>`, why: `${name(m)} depends only on how the ${POSES[m][0] === 'cam' ? 'camera' : POSES[m][0]} and the ${POSES[m][1]} sit relative to each other. Here ${k.because[m]}. So ${name(m)} ${k.ch[m] ? 'comes out different' : 'comes out the same'}.` };
+  });
+  const r = Math.floor(v / 4);
+  return {
+    concept: 'pose-camera-cancels',
+    prompt: `Each video frame you estimate ${name(0)} and ${name(1)}, then compute ${name(2)}. Between two frames: ${k.text} <b>Which of the three come out different in the second frame?</b>`,
+    input: { type: 'choice', options: opts.map((_, n) => opts[(n + r) % 4]) },
+    explain: `A pose between two things changes only when one moves against the other. Here: ${[0, 1, 2].map(m => `${name(m)} ${k.ch[m] ? 'changes' : 'does not'} (${k.because[m].split(';')[0]})`).join('; ')}. ${Tn('tooth', 'bur')} = ${Tn('cam', 'tooth', 1)} · ${Tn('cam', 'bur')} has the camera in both factors, once inverted, so camera motion cancels and only real bur-on-tooth motion is left.`,
+  };
+};
+
+// The inverse's translation: quarter turns only, so that −t, R instead of Rᵀ and a lost minus all show up as different numbers.
+const P_INVERSE = [
+  { n: ['cam', 'tooth'], ax: 'x', deg: 90, t: [2, 3, 1], i: 2 },
+  { n: ['cam', 'bur'], ax: 'z', deg: 90, t: [2, 5, 3], i: 0 },
+  { n: ['base', 'tool'], ax: 'y', deg: 90, t: [4, 1, 2], i: 0 },
+  { n: ['world', 'cam'], ax: 'z', deg: -90, t: [1, 3, 5], i: 1 },
+  { n: ['cam', 'scan'], ax: 'y', deg: -90, t: [3, 2, 1], i: 2 },
+];
+const pInverse = v => {
+  const k = pick(v, P_INVERSE), R = R3(k.ax, k.deg), [a, b] = k.n, A = long(a), B = long(b), o = { ...k, R, p: [0, 0, 0], a: A, b: B, pt: `${A} origin`, origin: true }, { c, j, s, d, ans } = parts(o), i = k.i, x = XYZ[i];
+  return {
+    concept: 'pose-inverse',
+    prompt: `${Tn(a, b)} = (R, t), in mm, with<br>R = ${mat(R)} <b>${V(k.t, 't = ')}</b><br>Its inverse is ${Tn(b, a)} = (Rᵀ, t′), where t′ is the ${A}'s origin in the ${B} frame. <b>Find the ${x}-entry of t′.</b>`,
+    input: { type: 'steps', steps: undoSteps(o, [`Column ${i + 1} of R has one ±1. The entry of (0, 0, 0) − t in that place:`, `The ${x}-entry of t′`]) },
+    explain: `t′ = −Rᵀ·t: the undo, Rᵀ·(p − t), applied to the ${A}'s own origin p = (0, 0, 0). The offset is −t = ${vec(d)}. Row ${i + 1} of Rᵀ is column ${i + 1} of R, ${vec(c)}, so the entry is ${s} × ${d[j]} = <b>${ans[i]}</b>. In full t′ = ${vec(ans)}. Plain −t would be the way back to the ${A}, but along the ${A}'s axes; Rᵀ re-measures it along the ${B}'s.`,
+  };
+};
+
+// The project formula on one frame. Which pose gets inverted depends on which frame the answer is wanted in.
+const P_RELATIVE = [
+  { n: ['cam', 'tooth', 'bur'], pt: 'tip', ax: 'z', deg: -90, t: [1, 2, 7], p: [3, 6, 4], i: 1, lead: 'One video frame, in mm. Registration', then: 'Tracking: the bur tip at', where: 'in the camera frame' },
+  { n: ['cam', 'tooth', 'bur'], pt: 'tip', ax: 'y', deg: 90, t: [2, 1, 6], p: [5, 3, 4], i: 0, lead: 'One video frame, in mm. Registration', then: 'Tracking: the bur tip at', where: 'in the camera frame' },
+  { n: ['cam', 'bur', 'tooth'], pt: 'tooth origin', ax: 'z', deg: 90, t: [4, 2, 3], p: [1, 3, 7], i: 1, lead: 'One video frame, in mm. Tracking', then: 'Registration: the tooth\'s origin at', where: 'in the camera frame' },
+  { n: ['base', 'tooth', 'tip'], pt: 'tip', ax: 'x', deg: -90, t: [2, 1, 8], p: [4, 2, 5], i: 1, lead: 'A robot at the chair, in mm. It has located the tooth', then: 'Its kinematics put the bur tip at', where: 'in the base frame' },
+  { n: ['cam', 'tooth', 'bur'], pt: 'tip', ax: 'x', deg: 90, t: [3, 1, 8], p: [4, 6, 5], i: 2, lead: 'One video frame, in mm. Registration', then: 'Tracking: the bur tip at', where: 'in the camera frame' },
+];
+const pRelative = v => {
+  const k = pick(v, P_RELATIVE), R = R3(k.ax, k.deg), [a, b, c3] = k.n, A = long(a), o = { ...k, R, a: A, b }, { c, j, s, d, ans } = parts(o), i = k.i, x = XYZ[i];
+  return {
+    concept: 'pose-relative',
+    prompt: `${k.lead}: ${Tn(a, b)} = (R, t) with<br>R = ${mat(R)} <b>${V(k.t, 't = ')}</b><br>${k.then} <b>${V(k.p, 'p = ')}</b> ${k.where}. <b>Find the ${k.pt}'s ${x}-coordinate in the ${b} frame.</b>`,
+    input: { type: 'steps', steps: undoSteps(o, [`Column ${i + 1} of R has one ±1. The entry of p − t in that place:`, `The ${k.pt}'s ${x}-coordinate in the ${b} frame`]) },
+    explain: `${Tn(b, c3)} = ${Tn(a, b, 1)} · ${Tn(a, c3)}: invert the pose of the frame you want the answer in. For the ${k.pt} that is Rᵀ·(p − t). The offset is ${vec(d)}; the ${b}'s ${x}-axis is column ${i + 1} of R, ${vec(c)}, so the answer is ${s} × ${d[j]} = <b>${ans[i]}</b>. The ${A} is in both readings and cancels, so the answer survives any move of the ${A}.`,
+  };
+};
+
+Reps.lesson({
+  id: 'u1-relative',
+  title: 'The bur relative to the tooth',
+  learn: [subtract, turnBack, invertPose, cancels, relative],
+  problems: [pUndo, pCancels, pInverse, pRelative],
+});
+</script>
+</body>
+</html>
