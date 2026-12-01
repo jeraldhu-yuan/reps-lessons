@@ -304,7 +304,11 @@ function lesson(def) {
       const res = inp.check(), ok = !!res.correct, retry = !ok && it.phase !== 'problems';
       if (attempt === 0) first[k] = { concept: s.concept, correct: ok };
       const timing = it.phase === 'review' && attempt === 0 ? { durationMS: Math.round(performance.now() - shownAt) } : {};
-      post('questionAnswered', { lessonId: def.id, concept: s.concept, correct: ok, phase: it.phase, attempt, index: k, ...timing });
+      // A wrong answer travels with the question and the answer given, so whoever tunes the lesson can see the actual mistake.
+      const given = () => { const v = inp.value(), o = s.input;
+        return plain(o.options ? o.options[v].html : o.tiles ? v.map(i => o.tiles[i]).join(' , ') : o.type === 'custom' ? 'adjusted the picture' : JSON.stringify(v)); };
+      const miss = ok ? {} : { question: plain(s.prompt), given: given(), why: plain(res.why) };
+      post('questionAnswered', { lessonId: def.id, concept: s.concept, correct: ok, phase: it.phase, attempt, index: k, ...timing, ...miss });
       reveal(res, retry);
       if (retry) attempt++;
       else { done[k] = { v: it.v0 + attempt, value: s.input.type === 'custom' ? !ok : JSON.parse(JSON.stringify(inp.value())) }; attempt = 0; }
